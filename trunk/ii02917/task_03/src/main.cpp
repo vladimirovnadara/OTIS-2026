@@ -80,7 +80,7 @@ double stepPlant(PlantType plant, PlantState& state, double u, double dt) {
     }
     case PlantType::Model2_8: {
       // Нелинейная модель объекта управления
-      double nonlinear_u = std::sqrt(std::abs(u)) * ((u >= 0.0) ? 1.0 : -1.0);
+      const double nonlinear_u = std::sqrt(std::abs(u)) * ((u >= 0.0) ? 1.0 : -1.0);
       next_y = 0.6 * state.y + 0.5 * nonlinear_u + 0.1 * state.y_prev;
       break;
     }
@@ -101,28 +101,11 @@ double stepPlant(PlantType plant, PlantState& state, double u, double dt) {
   return state.y;
 }
 
-std::string sanitizeForLog(const std::string& raw) {
-  std::string safe;
-  safe.reserve(raw.size());
-  for (unsigned char ch : raw) {
-    if (ch == '\n') {
-      safe += "\\n";
-    } else if (ch == '\r') {
-      safe += "\\r";
-    } else if (ch < 0x20 || ch == 0x7F) {
-      safe += '?';
-    } else {
-      safe += static_cast<char>(ch);
-    }
-  }
-  return safe;
-}
-
 bool isSafeCsvPath(const std::string& raw_path) {
   if (raw_path.empty()) {
     return false;
   }
-  for (unsigned char ch : raw_path) {
+  for (const unsigned char ch : raw_path) {
     if (ch < 0x20 || ch == 0x7F) {
       return false;
     }
@@ -147,20 +130,22 @@ int readInt(const std::string& prompt, int min_val, int max_val, int default_val
     if (line.empty()) {
       return default_val;
     }
-    bool parsed = false;
+
+    bool invalid_input = false;
     try {
       size_t idx = 0;
-      int val = std::stoi(line, &idx);
-      if (idx == line.size() && val >= min_val && val <= max_val) {
+      if (const int val = std::stoi(line, &idx);
+          idx == line.size() && val >= min_val && val <= max_val) {
         return val;
       }
-      parsed = true;
+      invalid_input = true;
     } catch (const std::invalid_argument&) {
-      parsed = true;
+      invalid_input = true;
     } catch (const std::out_of_range&) {
-      parsed = true;
+      invalid_input = true;
     }
-    if (parsed) {
+
+    if (invalid_input) {
       std::cout << "Ошибка ввода. Введите целое число в диапазоне ["
                 << min_val << "; " << max_val << "].\n";
     }
@@ -177,20 +162,22 @@ double readDouble(const std::string& prompt, double default_val, bool must_be_po
     if (line.empty()) {
       return default_val;
     }
-    bool parsed = false;
+
+    bool invalid_input = false;
     try {
       size_t idx = 0;
-      double val = std::stod(line, &idx);
-      if (idx == line.size() && std::isfinite(val) && (!must_be_positive || val > 0.0)) {
+      if (const double val = std::stod(line, &idx);
+          idx == line.size() && std::isfinite(val) && (!must_be_positive || val > 0.0)) {
         return val;
       }
-      parsed = true;
+      invalid_input = true;
     } catch (const std::invalid_argument&) {
-      parsed = true;
+      invalid_input = true;
     } catch (const std::out_of_range&) {
-      parsed = true;
+      invalid_input = true;
     }
-    if (parsed) {
+
+    if (invalid_input) {
       std::cout << (must_be_positive
                         ? "Ошибка ввода. Введите положительное конечное число.\n"
                         : "Ошибка ввода. Введите корректное число.\n");
@@ -292,13 +279,11 @@ SimulationOutcome runSimulation(const SimulationConfig& cfg) {
   const int limit = (cfg.mode == 1) ? cfg.fixed_steps : cfg.max_steps;
   outcome.history.reserve(static_cast<size_t>(std::min(limit, 100000)));
 
-  bool stop_simulation = false;
-  for (int i = 0; i < limit && !stop_simulation; ++i) {
-    if (auto current_error = cfg.setpoint - plant_state.y;
+  for (int i = 0; i < limit; ++i) {
+    if (const double current_error = cfg.setpoint - plant_state.y;
         cfg.mode == 2 && i > 0 && std::abs(current_error) <= cfg.epsilon) {
       outcome.reached_epsilon = true;
-      stop_simulation = true;
-      continue;
+      break;
     }
 
     const double u = pid.compute(cfg.setpoint, plant_state.y);
@@ -309,7 +294,7 @@ SimulationOutcome runSimulation(const SimulationConfig& cfg) {
 
     if (cfg.mode == 2 && std::abs(err_after) <= cfg.epsilon) {
       outcome.reached_epsilon = true;
-      stop_simulation = true;
+      break;
     }
   }
 
@@ -333,11 +318,10 @@ void handleCsvExport(const std::string& csv_path, const std::vector<SimulationRo
   if (csv_path.empty()) {
     return;
   }
-  const std::string safe_csv_path = sanitizeForLog(csv_path);
   if (saveCsv(csv_path, history)) {
-    std::cout << "[OK] Результаты сохранены в: " << safe_csv_path << "\n";
+    std::cout << "[OK] Результаты сохранены в CSV-файл.\n";
   } else {
-    std::cout << "[ERROR] Не удалось записать CSV-файл: " << safe_csv_path << "\n";
+    std::cout << "[ERROR] Не удалось записать CSV-файл.\n";
   }
 }
 

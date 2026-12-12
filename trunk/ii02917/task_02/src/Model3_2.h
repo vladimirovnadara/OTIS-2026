@@ -1,33 +1,53 @@
 #pragma once
+
 #include "Model.h"
 
+#include <iostream>
+#include <string>
+
+/**
+ * @brief Интегрирующая модель первого порядка варианта 3.2.
+ */
 class Model3_2 : public ISystemModel {
 public:
-    explicit Model3_2(double b, double dt = 0.1) : coefficientB(b), timeStep(dt) { flushState(); }
-    
-    double calculateNext(double u, int t) override {
-        double y = getStateHistory().empty() ? 0.0 : getStateHistory().back();
-        double yNext = y + timeStep * coefficientB * u;
-        getStateHistory().push_back(yNext);
-        getControlHistory().push_back(u);
-        return yNext;
-    }
-    
-    std::string fetchName() const override { return "Model 3.2"; }
-    void clearState() override { flushState(); }
-    bool checkStability() const override { return true; }
-    
-    void displayStabilityReport() const override {
-        std::cout << "Model 3.2: integrator, stability boundary" << std::endl;
-    }
+  Model3_2(double b, double dt = 0.1) : gain_coeff_(b), sample_period_(dt) {
+    initializeIntegrator();
+  }
+
+  double calculateNext(double u, int t) override {
+    const auto& hist = getStateHistory();
+    const double prev_output = hist.empty() ? 0.0 : hist.back();
+    const double delta_y = sample_period_ * gain_coeff_ * u;
+    const double updated_output = prev_output + delta_y;
+
+    recordStepData(updated_output, u);
+    advanceStepCounter();
+    return updated_output;
+  }
+
+  std::string fetchName() const override {
+    return "Model 3.2";
+  }
+
+  void clearState() override {
+    initializeIntegrator();
+  }
+
+  bool checkStability() const override {
+    return true;
+  }
+
+  void displayStabilityReport() const override {
+    std::cout << "Model 3.2: integrator, stability boundary\n";
+  }
 
 private:
-    void flushState() { 
-        getStateHistory() = {0.0}; 
-        getControlHistory() = {0.0}; 
-        getIterationIndex() = 0; 
-    }
-    
-    double coefficientB;
-    double timeStep;
+  void initializeIntegrator() {
+    resetBuffers();
+    getStateHistory().push_back(0.0);
+    getControlHistory().push_back(0.0);
+  }
+
+  double gain_coeff_;
+  double sample_period_;
 };
