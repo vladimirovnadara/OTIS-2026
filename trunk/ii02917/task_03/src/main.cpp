@@ -279,22 +279,23 @@ SimulationOutcome runSimulation(const SimulationConfig& cfg) {
   const int limit = (cfg.mode == 1) ? cfg.fixed_steps : cfg.max_steps;
   outcome.history.reserve(static_cast<size_t>(std::min(limit, 100000)));
 
-  for (int i = 0; i < limit; ++i) {
-    if (const double current_error = cfg.setpoint - plant_state.y;
-        cfg.mode == 2 && i > 0 && std::abs(current_error) <= cfg.epsilon) {
+  for (int i = 0; i < limit && !outcome.reached_epsilon; ++i) {
+    const double current_error = cfg.setpoint - plant_state.y;
+    const bool already_converged =
+        (cfg.mode == 2 && i > 0 && std::abs(current_error) <= cfg.epsilon);
+
+    if (already_converged) {
       outcome.reached_epsilon = true;
-      break;
-    }
+    } else {
+      const double u = pid.compute(cfg.setpoint, plant_state.y);
+      const double y = stepPlant(cfg.plant, plant_state, u, cfg.dt);
+      const double err_after = cfg.setpoint - y;
 
-    const double u = pid.compute(cfg.setpoint, plant_state.y);
-    const double y = stepPlant(cfg.plant, plant_state, u, cfg.dt);
-    const double err_after = cfg.setpoint - y;
+      outcome.history.push_back({i, i * cfg.dt, cfg.setpoint, err_after, u, y});
 
-    outcome.history.push_back({i, i * cfg.dt, cfg.setpoint, err_after, u, y});
-
-    if (cfg.mode == 2 && std::abs(err_after) <= cfg.epsilon) {
-      outcome.reached_epsilon = true;
-      break;
+      if (cfg.mode == 2 && std::abs(err_after) <= cfg.epsilon) {
+        outcome.reached_epsilon = true;
+      }
     }
   }
 

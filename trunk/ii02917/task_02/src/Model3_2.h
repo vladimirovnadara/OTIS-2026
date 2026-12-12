@@ -10,7 +10,7 @@
  */
 class Model3_2 : public ISystemModel {
 public:
-  Model3_2(double b, double dt = 0.1) : gain_coeff_(b), sample_period_(dt) {
+ explicit Model3_2(double b, double dt = 0.1) : gain_coeff_(b), sample_period_(dt) {
     initializeIntegrator();
   }
 

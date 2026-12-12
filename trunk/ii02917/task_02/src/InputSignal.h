@@ -17,7 +17,7 @@ enum class SourceType {
  */
 class SignalGenerator {
 public:
-  SignalGenerator(SourceType mode, double amp = 1.0, double freq = 1.0)
+ explicit SignalGenerator(SourceType mode, double amp = 1.0, double freq = 1.0)
       : mode_(mode), amplitude_(amp), frequency_(freq) {}
 
   double computeValue(int t) const {
