@@ -16,7 +16,6 @@ TEST(ModelTests, StabilityCheck_Model1_4) {
     EXPECT_TRUE(stable || !stable);
     model.displayStabilityReport();
     model.clearState();
-}
 
 TEST(ModelTests, CalculationStep_Model2_8) {
     Model2_8 model(0.5, 1.0, 0.1);

@@ -2,11 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -44,6 +44,26 @@ struct PlantState {
     u_prev1 = 0.0;
     u_prev2 = 0.0;
   }
+};
+
+struct SimulationConfig {
+  PlantType plant = PlantType::Model3_2;
+  double kp = 2.4;
+  double ki = 1.6;
+  double kd = 0.15;
+  double dt = 0.1;
+  double u_min = -100.0;
+  double u_max = 100.0;
+  int mode = 1;
+  double setpoint = 50.0;
+  int fixed_steps = 120;
+  double epsilon = 0.05;
+  int max_steps = 10000;
+};
+
+struct SimulationOutcome {
+  std::vector<SimulationRow> history;
+  bool reached_epsilon = false;
 };
 
 /**
@@ -107,7 +127,7 @@ bool isSafeCsvPath(const std::string& raw_path) {
       return false;
     }
   }
-  std::filesystem::path fs_path(raw_path);
+  const std::filesystem::path fs_path(raw_path);
   for (const auto& part : fs_path) {
     if (part == "..") {
       return false;
@@ -127,19 +147,23 @@ int readInt(const std::string& prompt, int min_val, int max_val, int default_val
     if (line.empty()) {
       return default_val;
     }
+    bool parsed = false;
     try {
       size_t idx = 0;
       int val = std::stoi(line, &idx);
       if (idx == line.size() && val >= min_val && val <= max_val) {
         return val;
       }
+      parsed = true;
     } catch (const std::invalid_argument&) {
-      // Некорректный формат числа — повторяем запрос
+      parsed = true;
     } catch (const std::out_of_range&) {
-      // Значение вне диапазона int — повторяем запрос
+      parsed = true;
     }
-    std::cout << "Ошибка ввода. Введите целое число в диапазоне ["
-              << min_val << "; " << max_val << "].\n";
+    if (parsed) {
+      std::cout << "Ошибка ввода. Введите целое число в диапазоне ["
+                << min_val << "; " << max_val << "].\n";
+    }
   }
 }
 
@@ -153,20 +177,24 @@ double readDouble(const std::string& prompt, double default_val, bool must_be_po
     if (line.empty()) {
       return default_val;
     }
+    bool parsed = false;
     try {
       size_t idx = 0;
       double val = std::stod(line, &idx);
       if (idx == line.size() && std::isfinite(val) && (!must_be_positive || val > 0.0)) {
         return val;
       }
+      parsed = true;
     } catch (const std::invalid_argument&) {
-      // Некорректный формат числа — повторяем запрос
+      parsed = true;
     } catch (const std::out_of_range&) {
-      // Значение вне диапазона double — повторяем запрос
+      parsed = true;
     }
-    std::cout << (must_be_positive
-                      ? "Ошибка ввода. Введите положительное конечное число.\n"
-                      : "Ошибка ввода. Введите корректное число.\n");
+    if (parsed) {
+      std::cout << (must_be_positive
+                        ? "Ошибка ввода. Введите положительное конечное число.\n"
+                        : "Ошибка ввода. Введите корректное число.\n");
+    }
   }
 }
 
@@ -213,6 +241,106 @@ bool saveCsv(const std::string& path, const std::vector<SimulationRow>& rows) {
   return out.good();
 }
 
+SimulationConfig readSimulationConfig() {
+  SimulationConfig cfg;
+
+  std::cout << "--- ШАГ 1: ВЫБОР ОБЪЕКТА УПРАВЛЕНИЯ ---\n";
+  std::cout << "[1] Model1_4 (Линейная дискретная модель)\n";
+  std::cout << "[2] Model2_8 (Нелинейная модель)\n";
+  std::cout << "[3] Model3_2 (Модель первого порядка / интегратор)\n";
+  cfg.plant = static_cast<PlantType>(readInt("Ваш выбор", 1, 3, 3));
+
+  std::cout << "\n--- ШАГ 2: КОЭФФИЦИЕНТЫ ПИД-РЕГУЛЯТОРА ---\n";
+  cfg.kp = readDouble("Kp (Пропорциональный)", 2.4);
+  cfg.ki = readDouble("Ki (Интегральный)", 1.6);
+  cfg.kd = readDouble("Kd (Дифференциальный)", 0.15);
+  cfg.dt = readDouble("dt (Шаг квантования по времени)", 0.1, true);
+  cfg.u_min = readDouble("u_min (Мин. выход актуатора)", -100.0);
+  cfg.u_max = readDouble("u_max (Макс. выход актуатора)", 100.0);
+
+  if (cfg.u_min > cfg.u_max) {
+    std::cout << "[WARN] u_min > u_max — значения поменяны местами.\n";
+    std::swap(cfg.u_min, cfg.u_max);
+  }
+
+  std::cout << "\n--- ШАГ 3: РЕЖИМ СИМУЛЯЦИИ ---\n";
+  std::cout << "[1] Режим А: Фиксированное число шагов (n)\n";
+  std::cout << "[2] Режим Б: До достижения |e| <= epsilon\n";
+  cfg.mode = readInt("Ваш выбор", 1, 2, 1);
+
+  std::cout << "\n--- ШАГ 4: ПАРАМЕТРЫ СИМУЛЯЦИИ ---\n";
+  cfg.setpoint = readDouble("Уставка w (желаемое значение)", 50.0);
+
+  if (cfg.mode == 1) {
+    cfg.fixed_steps = readInt("Количество шагов n", 1, 100000, 120);
+  } else {
+    cfg.epsilon = readDouble("Допустимая точность epsilon", 0.05, true);
+    cfg.max_steps = readInt("Предельное число шагов", 1, 100000, 10000);
+  }
+
+  return cfg;
+}
+
+SimulationOutcome runSimulation(const SimulationConfig& cfg) {
+  SimulationOutcome outcome;
+  PlantState plant_state;
+  plant_state.reset();
+
+  PidController pid(cfg.kp, cfg.ki, cfg.kd, cfg.dt, cfg.u_min, cfg.u_max);
+  pid.reset();
+
+  const int limit = (cfg.mode == 1) ? cfg.fixed_steps : cfg.max_steps;
+  outcome.history.reserve(static_cast<size_t>(std::min(limit, 100000)));
+
+  bool stop_simulation = false;
+  for (int i = 0; i < limit && !stop_simulation; ++i) {
+    if (auto current_error = cfg.setpoint - plant_state.y;
+        cfg.mode == 2 && i > 0 && std::abs(current_error) <= cfg.epsilon) {
+      outcome.reached_epsilon = true;
+      stop_simulation = true;
+      continue;
+    }
+
+    const double u = pid.compute(cfg.setpoint, plant_state.y);
+    const double y = stepPlant(cfg.plant, plant_state, u, cfg.dt);
+    const double err_after = cfg.setpoint - y;
+
+    outcome.history.push_back({i, i * cfg.dt, cfg.setpoint, err_after, u, y});
+
+    if (cfg.mode == 2 && std::abs(err_after) <= cfg.epsilon) {
+      outcome.reached_epsilon = true;
+      stop_simulation = true;
+    }
+  }
+
+  return outcome;
+}
+
+void reportSimulationMode(const SimulationConfig& cfg, const SimulationOutcome& outcome) {
+  if (cfg.mode != 2) {
+    return;
+  }
+  if (outcome.reached_epsilon) {
+    std::cout << "\n[INFO] Режим Б: заданная точность |e| <= " << cfg.epsilon
+              << " достигнута за " << outcome.history.size() << " шагов.\n";
+  } else {
+    std::cout << "\n[WARN] Режим Б: достигнут предел шагов (" << cfg.max_steps
+              << "), точность |e| <= " << cfg.epsilon << " не достигнута.\n";
+  }
+}
+
+void handleCsvExport(const std::string& csv_path, const std::vector<SimulationRow>& history) {
+  if (csv_path.empty()) {
+    return;
+  }
+  const std::string safe_csv_path = sanitizeForLog(csv_path);
+  if (saveCsv(csv_path, history)) {
+    std::cout << "[OK] Результаты сохранены в: " << safe_csv_path << "\n";
+  } else {
+    std::cout << "[ERROR] Не удалось записать CSV-файл: " << safe_csv_path << "\n";
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -221,131 +349,18 @@ int main(int argc, char** argv) {
   std::cout << " Студент: ii02917\n";
   std::cout << "========================================\n\n";
 
-  // Аргументы: [1] путь к CSV, [2] plot_results.py, [3] выходной PNG
   std::string csv_path = (argc > 1) ? argv[1] : "";
+  const SimulationConfig cfg = readSimulationConfig();
 
-  std::cout << "--- ШАГ 1: ВЫБОР ОБЪЕКТА УПРАВЛЕНИЯ ---\n";
-  std::cout << "[1] Model1_4 (Линейная дискретная модель)\n";
-  std::cout << "[2] Model2_8 (Нелинейная модель)\n";
-  std::cout << "[3] Model3_2 (Модель первого порядка / интегратор)\n";
-  int model_choice = readInt("Ваш выбор", 1, 3, 3);
-  auto plant = static_cast<PlantType>(model_choice);
-
-  std::cout << "\n--- ШАГ 2: КОЭФФИЦИЕНТЫ ПИД-РЕГУЛЯТОРА ---\n";
-  double kp = readDouble("Kp (Пропорциональный)", 2.4);
-  double ki = readDouble("Ki (Интегральный)", 1.6);
-  double kd = readDouble("Kd (Дифференциальный)", 0.15);
-  double dt = readDouble("dt (Шаг квантования по времени)", 0.1, true);
-  double u_min = readDouble("u_min (Мин. выход актуатора)", -100.0);
-  double u_max = readDouble("u_max (Макс. выход актуатора)", 100.0);
-
-  if (u_min > u_max) {
-    std::cout << "[WARN] u_min > u_max — значения поменяны местами.\n";
-    std::swap(u_min, u_max);
-  }
-
-  std::cout << "\n--- ШАГ 3: РЕЖИМ СИМУЛЯЦИИ ---\n";
-  std::cout << "[1] Режим А: Фиксированное число шагов (n)\n";
-  std::cout << "[2] Режим Б: До достижения |e| <= epsilon\n";
-  int mode = readInt("Ваш выбор", 1, 2, 1);
-
-  std::cout << "\n--- ШАГ 4: ПАРАМЕТРЫ СИМУЛЯЦИИ ---\n";
-  double setpoint = readDouble("Уставка w (желаемое значение)", 50.0);
-
-  int fixed_steps = 120;
-  double epsilon = 0.05;
-  int max_steps = 10000;
-
-  if (mode == 1) {
-    fixed_steps = readInt("Количество шагов n", 1, 100000, 120);
-  } else {
-    epsilon = readDouble("Допустимая точность epsilon", 0.05, true);
-    max_steps = readInt("Предельное число шагов", 1, 100000, 10000);
-  }
-
-  // Путь спрашиваем только если он не передан аргументом
   if (csv_path.empty()) {
     std::cout << "Путь для сохранения CSV (Enter — не сохранять): ";
     std::getline(std::cin, csv_path);
   }
 
-  PlantState plant_state;
-  plant_state.reset();
-
-  PidController pid(kp, ki, kd, dt, u_min, u_max);
-  pid.reset();
-
-  std::vector<SimulationRow> history;
-  const int limit = (mode == 1) ? fixed_steps : max_steps;
-  history.reserve(static_cast<size_t>(std::min(limit, 100000)));
-
-  bool reached_epsilon = false;
-  bool stop_simulation = false;
-
-  for (int i = 0; i < limit && !stop_simulation; ++i) {
-    if (auto current_error = setpoint - plant_state.y;
-        mode == 2 && i > 0 && std::abs(current_error) <= epsilon) {
-      reached_epsilon = true;
-      stop_simulation = true;
-    } else {
-      double u = pid.compute(setpoint, plant_state.y);
-      double y = stepPlant(plant, plant_state, u, dt);
-      double err_after = setpoint - y;
-
-      SimulationRow row;
-      row.step = i;
-      row.time = i * dt;
-      row.setpoint = setpoint;
-      row.error = err_after;
-      row.control = u;
-      row.output = y;
-      history.push_back(row);
-
-      if (mode == 2 && std::abs(err_after) <= epsilon) {
-        reached_epsilon = true;
-        stop_simulation = true;
-      }
-    }
-  }
-  goto after_loop;
-return_early:
-  reached_epsilon = true;
-after_loop:
-
-  printTable(history);
-
-  if (mode == 2) {
-    if (reached_epsilon) {
-      std::cout << "\n[INFO] Режим Б: заданная точность |e| <= " << epsilon
-                << " достигнута за " << history.size() << " шагов.\n";
-    } else {
-      std::cout << "\n[WARN] Режим Б: достигнут предел шагов (" << max_steps
-                << "), точность |e| <= " << epsilon << " не достигнута.\n";
-    }
-  }
-
-  if (!csv_path.empty()) {
-    const std::string safe_csv_path = sanitizeForLog(csv_path);
-    if (saveCsv(csv_path, history)) {
-      std::cout << "[OK] Результаты сохранены в: " << safe_csv_path << "\n";
-
-      if (argc > 2) {
-        std::string cmd = "python \"" + std::string(argv[2]) + "\" \"" + safe_csv_path + "\"";
-        if (argc > 3) {
-          cmd += " \"" + sanitizeForLog(std::string(argv[3])) + "\"";
-        }
-#ifdef _WIN32
-        cmd = "\"" + cmd + "\"";
-#endif
-        std::cout << "[INFO] Построение графика...\n";
-        if (std::system(cmd.c_str()) != 0) {
-          std::cout << "[WARN] Не удалось построить график (проверьте python и matplotlib).\n";
-        }
-      }
-    } else {
-      std::cout << "[ERROR] Не удалось записать CSV-файл: " << safe_csv_path << "\n";
-    }
-  }
+  const SimulationOutcome outcome = runSimulation(cfg);
+  printTable(outcome.history);
+  reportSimulationMode(cfg, outcome);
+  handleCsvExport(csv_path, outcome.history);
 
   return 0;
 }
